@@ -1,7 +1,7 @@
-import glob
 import logging
 import os
-import time
+from datetime import datetime 
+from pathlib import Path
 
 import pwnagotchi
 import pwnagotchi.plugins as plugins
@@ -55,12 +55,17 @@ TEMPLATE = """
 {% endblock %}
 
 {% block content %}
-    <input type="text" id="filter" placeholder="Search for ..." title="Type in a filter">
+    <input
+        type="text"
+        id="filter"
+        placeholder="Search for ..."
+        title="Type in a filter">
     <p>Total: {{ handshakes|length }}</p>
     <ul id="list" data-role="listview" style="list-style-type:disc;">
         {% for handshake in handshakes %}
+            {% set encoded_name = handshake.name|urlencode %}
             <li class="file">
-                <a href="/plugins/{{ plugin_name }}/{{ handshake.name|urlencode }}">
+                <a href="/plugins/{{ plugin_name }}/{{ encoded_name }}">
                     {{ handshake.name }}</a>
                 ({{ handshake.size }}, {{ handshake.date }})
             </li>
@@ -71,20 +76,16 @@ TEMPLATE = """
 
 
 def human_size(num_bytes):
-    value = float(num_bytes)
-    unit = "B"
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < 1024 or unit == "GB":
-            break
-        value /= 1024
-    if unit == "B":
-        return "%.0f %s" % (value, unit)
-    return "%.1f %s" % (value, unit)
+    if num_bytes < 1024:
+        return "%d B" % num_bytes
+    if num_bytes < 1024 * 1024:
+        return "%g KB" % round(num_bytes / 1024, 1)
+    return "%g MB" % round(num_bytes / (1024 * 1024), 1)
 
 
 class HandshakesDLCustom(plugins.Plugin):
     __author__ = "@sayakb, modified by @ifcpp"
-    __version__ = "0.3.0"
+    __version__ = "0.4.0"
     __license__ = "GPL3"
     __description__ = "Download handshake captures from web-ui."
 
@@ -99,35 +100,35 @@ class HandshakesDLCustom(plugins.Plugin):
         self.config = config
         self.ready = True
 
-    def _handshake_dir(self):
-        bettercap = self.config.get("bettercap", {})
-        return bettercap.get("handshakes", DEFAULT_HANDSHAKE_DIR)
-
     def _list_handshakes(self, handshake_dir):
-        files = glob.glob(os.path.join(handshake_dir, "*.pcapng"))
-        files += glob.glob(os.path.join(handshake_dir, "*.pcap"))
+        files = []
+        for ext in ("*.pcapng", "*.pcap"):
+            for path in Path(handshake_dir).glob(ext):
+                try:
+                    files.append((path, path.stat()))
+                except OSError:
+                    continue
 
-        entries = []
-        for path in files:
-            try:
-                info = os.stat(path)
-            except OSError:
-                continue
-            entry = {
-                "name": os.path.basename(path),
-                "size": human_size(info.st_size),
-                "date": time.strftime(
-                    "%Y-%m-%d %H:%M", time.localtime(info.st_mtime)),
+        files.sort(key=lambda item: item[1].st_mtime, reverse=True)
+
+        return [
+            {
+                "name": path.name,
+                "size": human_size(stat.st_size),
+                "date": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"),
             }
-            entries.append((info.st_mtime, entry))
-        entries.sort(key=lambda item: item[0], reverse=True)
-        return [item[1] for item in entries]
+            for path, stat in files
+        ]
 
     def on_webhook(self, path, _request):
         if not self.ready:
-            return "Plugin not ready"
+            return "Plugin not ready", 503
 
-        handshake_dir = self._handshake_dir()
+        handshake_dir = (
+            self.config
+            .get("bettercap", {})
+            .get("handshakes", DEFAULT_HANDSHAKE_DIR)
+        )
 
         if path == "/" or not path:
             return render_template_string(
